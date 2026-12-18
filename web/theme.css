@@ -54,6 +54,12 @@
   --hex-pad:    10px;
   --hex-byte-w: 21px;
   --hex-stripe-w: 4px;
+
+  /* 一行 HEX 的最小宽度（见 .hex-wrap / .region）和右侧标签区的最小宽度。
+     内存面板比 --hex-row-min 还窄时，交给 .mem-scroll 横向滚动 ——
+     不允许再压缩 ASCII 列或把标签挤没。 */
+  --hex-row-min: 780px;
+  --hex-chips-min: 150px;
 }
 
 html[data-theme="light"] {
@@ -679,6 +685,9 @@ html[data-theme="light"] .src-line.current .src-text { color: #0b1220; }
   border-radius: 8px;
   overflow: hidden;
   background: var(--bg-panel);
+  /* 和 .hex-wrap 一起把卡片撑到行最小宽度（+ 左右 1px 边框），
+     否则 overflow:hidden 会把超出的行裁掉、.mem-scroll 也滚不到。 */
+  min-width: calc(var(--hex-row-min) + 2px);
 }
 
 .region-head {
@@ -740,10 +749,14 @@ html[data-theme="light"] .src-line.current .src-text { color: #0b1220; }
   padding-left: var(--hex-pad);
 }
 .hex-ascii {
-  /* 允许被右侧的变量标签挤压（0 1 auto），否则行会横向溢出；
-     但留一个下限，别压到只剩一个字符 */
-  flex: 0 1 auto;
-  min-width: 8ch;
+  /* ASCII 列固定占 16 个字符的宽度，绝不参与压缩。
+     以前写的是 flex: 0 1 auto + min-width: 8ch：面板一窄，带变量标签的行
+     会先把 ASCII 列挤到 8ch（约 53.91px），整行后半截被裁掉；
+     同一张表里「有标签的行」和「没标签的行」ASCII 列宽还不一样。
+     现在行内超宽的部分由 .row-vars 收缩、再不够就整行横向滚动（--hex-row-min），
+     ASCII 列在所有行里永远对齐、完整。 */
+  flex: 0 0 auto;
+  width: calc(16ch + 13px);   /* 16 个字符 + 左内边距 12px + 左边框 1px */
   height: var(--row-inner);
   padding-left: 12px;
   color: var(--fg-dim);
@@ -798,7 +811,7 @@ html[data-theme="light"] .hex-byte.highlight { color: #0b1220; }
 .row-vars {
   flex: 0 1 auto;
   width: 36%;
-  min-width: 0;
+  min-width: var(--hex-chips-min);
   align-self: flex-start;
   height: var(--row-inner);
   margin-left: auto;
@@ -892,7 +905,9 @@ html[data-theme="light"] .var-chip.hot { box-shadow: 0 0 0 2px #16202c, 0 2px 10
   font-weight: 600;
 }
 
-.hex-wrap { position: relative; }
+/* 行最小宽度：地址列 + 16 字节 + ASCII 列 + 标签区下限之和左右。
+   比这更窄时行不再收缩，改由 .mem-scroll 横向滚动。 */
+.hex-wrap { position: relative; min-width: var(--hex-row-min); }
 
 .pointer-legend {
   font-size: 10.5px;
