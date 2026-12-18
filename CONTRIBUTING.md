@@ -328,13 +328,19 @@ node ui_forcekill_test.js http://127.0.0.1:8779/ # 程序卡在 scanf 时长按�
 
 | 方式 | 何时运行 |
 |---|---|
-| 手动 `workflow_dispatch` | 随时，在 Actions 页选择 "Build cdbg (Windows standalone zip)" → Run workflow；可填 `version` 指定版本号（如 `1.1.1`），留空则自动递增 |
-| 定时 `schedule` | 每天 UTC 17:00（北京时间次日 01:00） |
+| 手动 `workflow_dispatch` | 随时，在 Actions 页选择 "Build cdbg (Windows standalone zip)" → Run workflow；可填 `version` 指定版本号（如 `1.1.4`），留空则用 `cdbg/__init__.py` 的 `__version__` |
+| 定时 `schedule` | 每天 UTC 17:00（北京时间次日 01:00）。`git push` 本身**不触发**构建，推送后要等这一次定时或手动触发 |
 | 空跑保护 | 定时触发时对比 `last-built` tag 与当前 HEAD，无新提交则跳过 |
 
-**流程**：`check`（判断是否构建、分配版本号）→ `build`（Windows runner + Python 3.14 + Nuitka + MSVC）→ 上传 artifact → 创建正式版 Release → 打 `last-built` tag 记账。
+**流程**：`check`（判断是否构建、读取版本号）→ `build`（Windows runner + Python 3.14 + Nuitka + MSVC）→ 上传 artifact → 创建正式版 Release → 打 `last-built` tag 记账。
 
-**版本号**：形如 `v1.1.1`，每次构建取远程最大 `v1.1.x` 加 1（首个为 `1.1.1`）；手动触发可指定覆盖。Release 标题为 `Ver<版本号>`，为**正式版**（无 pre-release 标签），会出现在仓库首页并标记为 Latest。旧的 `alpha` 预发布版保留作历史，不影响 Latest。
+**版本号**：`cdbg/__init__.py` 的 `__version__` 是**唯一版本来源**，本地源码、更新检查（`updater.py`）、CI 发布读的都是它。
+
+- 发版规则：改完代码准备推送时，把 `__version__` 加 1（如 `1.1.3` → `1.1.4`）。CI 确认 `v<版本号>` 这个 tag 还不存在，就直接以该版本号打包并创建 Release；因为源码和装机包是同一个号，本地跑源码不会再把云端最新版误判成「有新版本」。
+- CI **不再**按 tag 自动加 1：那样生成的发布号只存在于装机包里，工作区源码的 `__version__` 永远停在旧值，本地和云端必然对不上。
+- 忘了提升版本号时，定时任务发现 `v<版本号>` 已发布但 HEAD 又前进了，`check` 会**报错中止**并提示先提升 `__version__`，不会悄悄发布一个和源码不一致的版本。
+- 手动触发可填 `version` 覆盖（打包前注入覆盖源码值）；同一版本重复构建只更新 zip 与标题/说明，不重复创建 Release。
+- Release 标题为 `Ver<版本号>`，为**正式版**（无 pre-release 标签），会出现在仓库首页并标记为 Latest。旧的 `alpha` 预发布版保留作历史，不影响 Latest。
 
 **Release notes**：自动列出自上次构建（`last-built`）至本次提交之间的每个 commit 说明、commit 号、日期和改动文件列表，作为版本说明。
 

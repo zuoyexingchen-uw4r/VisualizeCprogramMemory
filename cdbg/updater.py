@@ -30,8 +30,9 @@
 - 下载的 zip、日志、ready 标记都落在用户目录（程序目录可能只读）：
   Windows ``%LOCALAPPDATA%\\cdbg\\update\\``，其他系统 ``~/.cdbg/update/``。
 
-版本号来自 ``cdbg.__version__``：源码里是基线值，CI 打包前会把发布号
-注入进去（见 .github/workflows/build.yml「注入发布版本号」步骤）。
+版本号来自 ``cdbg.__version__``：源码里写的就是发布版本号（本地、CI、装机包
+同一份值）；只有手动指定了别的版本号打包时，CI 才会在打包前注入覆盖
+（见 .github/workflows/build.yml「注入发布版本号」步骤）。
 """
 
 from __future__ import annotations

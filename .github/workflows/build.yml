@@ -1,11 +1,11 @@
 name: Build cdbg (Windows standalone zip)
 
 on:
-  # 手动触发：可指定版本号，留空则自动递增 v1.1.x
+  # 手动触发：可指定版本号，留空则用源码 cdbg/__init__.py 的 __version__
   workflow_dispatch:
     inputs:
       version:
-        description: '版本号（如 1.1.1）；留空则按 v1.1.x 自动 +1'
+        description: '版本号（如 1.1.4）；留空则用 cdbg/__init__.py 的 __version__'
         required: false
         type: string
         default: ''
@@ -53,35 +53,58 @@ jobs:
           echo "上次构建 SHA: ${LAST_SHA:-（无）}"
           echo "当前 HEAD  SHA: $HEAD_SHA"
 
-          # 版本号：手动指定优先；否则取远程最大的 v1.1.x + 1，一个都没有就从 1.1.1 开始
+          # 版本号唯一来源：源码 cdbg/__init__.py 的 __version__。
+          # 不再按 tag 自动 +1 —— 那样 CI 生成的发布号只存在于装机包里，
+          # 工作区源码永远停在旧基线，更新检查会一直提示「有新版本」，
+          # 本地和云端版本永远对不上。
+          PYBIN=$(command -v python3 || command -v python)
+          SRC_VERSION=$("$PYBIN" - <<'PY'
+          import re
+          src = open("cdbg/__init__.py", encoding="utf-8").read()
+          m = re.search(r'^__version__\s*=\s*["\']([^"\']+)["\']', src, re.M)
+          print(m.group(1) if m else "")
+          PY
+          )
+          SRC_VERSION=$(printf '%s' "$SRC_VERSION" | tr -d '\r\n')
+          if ! printf '%s' "$SRC_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::cdbg/__init__.py 里的 __version__ 缺失或格式不对（需要 x.y.z）：'$SRC_VERSION'"
+            exit 1
+          fi
+
+          # 手动触发可覆盖版本号（同版本重跑时覆盖重传 zip）；否则用源码版本号
           if [ -n "$INPUT_VERSION" ]; then
             VERSION="$INPUT_VERSION"
             echo "使用手动指定的版本号: $VERSION"
           else
-            LATEST_PATCH=$(git ls-remote --tags origin 'refs/tags/v1.1.*' 2>/dev/null \
-              | awk '{print $2}' | sed 's#refs/tags/v1\.1\.##; s#\^{}##' \
-              | grep -E '^[0-9]+$' | sort -n | tail -1)
-            if [ -z "$LATEST_PATCH" ]; then
-              VERSION="1.1.1"
-            else
-              VERSION="1.1.$((LATEST_PATCH + 1))"
-            fi
-            echo "自动分配版本号: $VERSION"
+            VERSION="$SRC_VERSION"
+            echo "使用源码版本号（cdbg/__init__.py __version__）: $VERSION"
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
+          # 远端是否已有同名 tag —— 该版本是否已经发布过
+          RELEASED=$(git ls-remote --tags origin "refs/tags/v$VERSION" 2>/dev/null | wc -l | tr -d ' ')
+
           if [ "$EVENT" = "workflow_dispatch" ]; then
-            echo "手动触发，直接构建"
+            echo "手动触发，直接构建（v$VERSION 已存在时覆盖重传 zip）"
             echo "should_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$EVENT" != "schedule" ]; then
+            echo "事件 $EVENT 只跑测试，不打包"
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [ "$LAST_SHA" = "$HEAD_SHA" ]; then
             echo "没有新的提交，跳过本次定时构建"
             echo "should_build=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "检测到新提交，开始构建"
-            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          if [ "$RELEASED" != "0" ]; then
+            echo "::error::v$VERSION 已经发布过，但之后又有新提交。请先把 cdbg/__init__.py 的 __version__ 提升到下一个版本再推送，否则发布包和工作区源码的版本号会对不上。"
+            exit 1
+          fi
+          echo "检测到新提交，开始构建 v$VERSION"
+          echo "should_build=true" >> "$GITHUB_OUTPUT"
 
   test-linux:
     name: Linux / Ubuntu x86-64 测试
