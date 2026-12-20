@@ -290,6 +290,62 @@ def _read_cstring(addr, limit=64):
 # ---------------------------------------------------------------------------
 
 
+def _pointer_elements(value, vtype, limit=256):
+    """收集指针数组里每个元素保存的目标地址。
+
+    `char *list[] = {"abc", ...}` 变量本身类型是数组而不是指针，按变量级
+    `_is_pointer` 判断会把元素里的指针全部漏掉。这里按数组元素逐层展开
+    （支持嵌套数组），遇到指针元素就记录其目标地址；字符指针顺带读出
+    字符串预览，供 `_collect_chunks` 展开 `.rdata` 里的字符串常量。
+    """
+    found = []
+
+    def walk(val, typ):
+        if len(found) >= limit:
+            return
+        try:
+            base = typ.strip_typedefs()
+        except Exception:
+            return
+        if base.code == gdb.TYPE_CODE_PTR:
+            try:
+                target = int(val)
+            except Exception:
+                return
+            if target:
+                preview = _read_cstring(target) if _is_char_pointer(base) else None
+                found.append({"target": target, "preview": preview})
+            return
+        if base.code != gdb.TYPE_CODE_ARRAY:
+            return
+        try:
+            rng = base.range()
+            if len(rng) >= 3:
+                lo, count = 0, int(rng[2])
+            else:
+                lo = int(rng[0])
+                count = int(rng[1]) - lo + 1
+            elem_type = base.target()
+        except Exception:
+            return
+        for idx in range(lo, lo + max(0, count)):
+            if len(found) >= limit:
+                return
+            try:
+                child = val[idx]
+            except Exception:
+                continue
+            walk(child, elem_type)
+
+    try:
+        if vtype.strip_typedefs().code != gdb.TYPE_CODE_ARRAY:
+            return []
+    except Exception:
+        return []
+    walk(value, vtype)
+    return found
+
+
 def _array_length(vtype):
     """若是数组，返回元素个数。
 
@@ -375,6 +431,7 @@ def _collect_var(frame, sym, scope, frame_index):
         "array_length": None,
         "is_string": False,
         "preview": None,
+        "pointer_elements": [],
         "issues": [],
         "decl_line": None,
         "decl_func": None,
@@ -427,6 +484,7 @@ def _collect_var(frame, sym, scope, frame_index):
     length = _array_length(v.type)
     if length is not None:
         info["array_length"] = length
+        info["pointer_elements"] = _pointer_elements(v, v.type)
 
     # 存储位置归类
     #
@@ -671,6 +729,7 @@ def _collect_static_var(item):
         "array_length": None,
         "is_string": False,
         "preview": None,
+        "pointer_elements": [],
         "issues": [],
         "decl_line": None,
         "decl_func": item.get("func") or None,
@@ -707,6 +766,7 @@ def _collect_static_var(item):
         length = _array_length(value.type)
         if length is not None:
             entry["array_length"] = length
+            entry["pointer_elements"] = _pointer_elements(value, value.type)
 
     # 值读不到（程序还没跑）时，至少把大小补上：变量卡片上「0B」比没有更误导
     if not entry["size"] and item.get("type"):
@@ -829,6 +889,7 @@ def _collect_var_global(sym, scope):
         "array_length": None,
         "is_string": False,
         "preview": None,
+        "pointer_elements": [],
         "issues": [],
         "decl_line": None,
         "decl_func": None,
@@ -876,6 +937,7 @@ def _collect_var_global(sym, scope):
     length = _array_length(v.type)
     if length is not None:
         entry["array_length"] = length
+        entry["pointer_elements"] = _pointer_elements(v, v.type)
 
     if entry["address"] is not None:
         _, kind = _locate(entry["address"])
@@ -958,7 +1020,7 @@ def _collect_chunks(frames, globals_):
     chunks = []
     seen = set()
 
-    def add_chunk(kind, start, data, label, owner=None):
+    def add_chunk(kind, start, data, label, owner=None, strings=None):
         if not data:
             return
         key = (kind, start)
@@ -966,7 +1028,14 @@ def _collect_chunks(frames, globals_):
             return
         seen.add(key)
         chunks.append(
-            {"kind": kind, "start": start, "data": data, "label": label, "owner": owner}
+            {
+                "kind": kind,
+                "start": start,
+                "data": data,
+                "label": label,
+                "owner": owner,
+                "strings": strings or [],
+            }
         )
 
     # ---- 堆块 ----
@@ -1070,14 +1139,24 @@ def _collect_chunks(frames, globals_):
 
     # ---- 字符串字面量（指针指向的只读数据）----
     str_targets = set()
+
+    def add_str_target(entry):
+        if entry.get("is_string") and entry.get("pointer_target"):
+            str_targets.add(entry["pointer_target"])
+        # 指针数组（如 char *list[] = {"abc", ...}）的元素也各自指向字面量
+        for elem in entry.get("pointer_elements") or []:
+            if elem.get("target") and elem.get("preview") is not None:
+                str_targets.add(elem["target"])
+
     for g in globals_:
-        if g.get("is_string") and g.get("pointer_target"):
-            str_targets.add(g["pointer_target"])
+        add_str_target(g)
     for fr in frames:
         for v in fr.get("vars", []):
-            if v.get("is_string") and v.get("pointer_target"):
-                str_targets.add(v["pointer_target"])
+            add_str_target(v)
 
+    # 相邻 / 重叠的字符串字面量合并成一个连续字节块，和 .data / .bss
+    # 一样按整块 HEX 呈现（前端每行 16 字节），而不是每个字符串各占一行。
+    str_ranges = []
     for target in sorted(str_targets):
         sec, kind = _locate(target)
         if kind != "rdata":
@@ -1086,9 +1165,25 @@ def _collect_chunks(frames, globals_):
         if text is None:
             continue
         size = len(text.encode("utf-8", errors="replace")) + 1
-        hexdata, got = _read_bytes(target, size)
+        str_ranges.append((target, target + size, text))
+
+    merged_str = []
+    for lo, hi, text in str_ranges:
+        item = {"start": lo, "size": hi - lo, "text": text}
+        if merged_str and lo <= merged_str[-1][1] + 16:
+            prev = merged_str[-1]
+            prev[1] = max(prev[1], hi)
+            if item not in prev[2]:
+                prev[2].append(item)
+        else:
+            merged_str.append([lo, hi, [item]])
+
+    for lo, hi, items in merged_str:
+        hexdata, got = _read_bytes(lo, hi - lo)
         if got:
-            add_chunk("rdata", target, hexdata, '字符串常量 "%s"' % text)
+            # 字符串常量的名称不单独写在字节下方：整块由前端按「字符串」配色高亮，
+            # 每个字符串的分段范围（含结尾 '\0'）放在 strings 里供前端画圆角边界和悬停提示。
+            add_chunk("rdata", lo, hexdata, "", strings=items)
 
     return chunks
 

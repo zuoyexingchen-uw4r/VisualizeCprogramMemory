@@ -86,6 +86,8 @@ class VarInfo:
     is_string: bool = False
     #: 数组/字符串的预览值
     preview: Optional[str] = None
+    #: 指针数组（含嵌套数组）里每个指针元素的目标：{"target": int, "preview": str|None}
+    pointer_elements: List[Dict[str, Any]] = field(default_factory=list)
     #: 变量声明所在的源码行（局部变量用来判断是否已执行到赋值语句）
     decl_line: Optional[int] = None
     #: 函数作用域的 static 变量：它是在哪个函数里声明的。
@@ -176,6 +178,8 @@ class MemChunk:
     label: str = ""
     #: 该窗口归属的变量（若整块属于一个变量）
     owner: Optional[str] = None
+    #: 字符串常量分段（仅 rdata 块）：[{"start": int, "size": int, "text": str}]
+    strings: List[Dict[str, Any]] = field(default_factory=list)
 
     @property
     def size(self) -> int:

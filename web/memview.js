@@ -58,6 +58,8 @@ const MemView = (() => {
   let snapshot = null;
   let index = null;      // 地址 -> 变量信息
   let pointerTargets = new Set();
+  let stringIndex = new Map();   // 字符串常量起始地址 -> 信息
+  let stringList = [];
   let onFocus = null;
 
   /* ---------------------------------------------------------
@@ -93,6 +95,8 @@ const MemView = (() => {
   function buildIndex(snap) {
     const map = new Map();
     pointerTargets = new Set();
+    stringIndex = new Map();
+    stringList = [];
     if (!snap) return map;
 
     const register = (v) => {
@@ -118,7 +122,36 @@ const MemView = (() => {
 
     (snap.globals || []).forEach(register);
     (snap.frames || []).forEach((fr) => (fr.vars || []).forEach(register));
+
+    // 只读数据区里的字符串常量：每个分段都按虚拟变量处理，供圆角边界、
+    // 悬停高亮和 tooltip 使用（不进入 index，因此不会生成变量标签/连线）。
+    for (const chunk of snap.chunks || []) {
+      for (const s of chunk.strings || []) {
+        if (!s || s.start == null || !s.size) continue;
+        const text = s.text == null ? "" : String(s.text);
+        const info = {
+          address: s.start,
+          name: "字符串常量",
+          size: s.size,
+          type: "char [" + s.size + "]",
+          kind: "string",
+          value: JSON.stringify(text),
+          isStringConst: true,
+        };
+        stringIndex.set(s.start, info);
+        stringList.push(info);
+      }
+    }
     return map;
+  }
+
+  /** 找出覆盖某个地址的字符串常量分段 */
+  function stringAt(addr) {
+    if (stringIndex.has(addr)) return stringIndex.get(addr);
+    for (const info of stringList) {
+      if (addr >= info.address && addr < info.address + info.size) return info;
+    }
+    return null;
   }
 
   /** 找出覆盖某个地址的变量 */
@@ -394,6 +427,18 @@ const MemView = (() => {
           // 首尾两格带圆角，中间直角 —— 同色贴在一起就是一条长方形
           if (addr === owner.address) cell.classList.add("var-open");
           if (addr === owner.address + owner.size - 1) cell.classList.add("var-close");
+        } else if (chunk.kind === "rdata") {
+          // 字符串常量没有对应的变量条目：按变量同样的配色逻辑高亮，
+          // 但每个字符串单独成块（前后圆角），相邻字符串之间能看出分界
+          const str = stringAt(addr);
+          if (str) {
+            cell.style.background = TYPE_COLOR.string;
+            cell.style.opacity = "0.5";
+            cell.classList.add("highlight");
+            cell.style.color = "var(--bg)";
+            if (addr === str.address) cell.classList.add("var-open");
+            if (addr === str.address + str.size - 1) cell.classList.add("var-close");
+          }
         }
         if (pointerTargets.has(addr)) {
           cell.style.background = "var(--v-ptr-target)";
@@ -423,9 +468,11 @@ const MemView = (() => {
           }
         }
 
+        const strInfo = chunk.kind === "rdata" ? stringAt(addr) : null;
         cell.addEventListener("mouseenter", (e) => {
-          showTooltip(e, addr, owner);
-          setHot(owner ? owner.address : null);
+          const tipOwner = owner || strInfo;
+          showTooltip(e, addr, tipOwner);
+          setHot(owner ? owner.address : (strInfo ? strInfo.address : null));
         });
         cell.addEventListener("mousemove", moveTooltip);
         cell.addEventListener("mouseleave", () => {
@@ -546,7 +593,7 @@ const MemView = (() => {
     clearHot();
     if (addr == null) return;
 
-    const info = index.get(addr) || varAt(addr);
+    const info = index.get(addr) || stringIndex.get(addr) || varAt(addr);
     const start = info ? info.address : addr;
     const end = start + (info && info.size ? info.size : 1);
 
